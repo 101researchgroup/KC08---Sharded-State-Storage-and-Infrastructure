@@ -1,0 +1,1692 @@
+﻿Chapter 8
+
+Sharded State Storage and
+Infrastructure
+
+Deterministic Partitioning and Scalable Global State for the QVM
+
+Karel Cápek
+
+Abstract
+
+Scalable computation in the Quantum Virtual Machine (QVM) depends
+critically on the ability to manage global state across distributed infras-
+tructure without sacrificing determinism, auditability, or governance. As
+QVM deployments grow beyond centralized execution, state management
+becomes both a technical and institutional constraint.
+This paper specifies a sharded state storage architecture tailored explicitly
+to QVM requirements. State is treated as an immutable, versioned, and
+auditable structure whose partitioning is deterministic and semantically
+meaningful rather than throughput-driven. Logical sharding is separated
+from physical deployment, ensuring that infrastructure evolution does
+not alter computational meaning or invalidate audit trails.
+We develop deterministic sharding functions, declarative cross-shard
+operation models, and atomic commit semantics that preserve global
+consistency without relying on nondeterministic coordination or tra-
+ditional distributed transaction protocols. Multi-version concurrency
+control (MVCC) and snapshot isolation enable parallel execution while
+maintaining strict ordering, reproducibility, and deferred resolution.
+The architecture integrates observability, audit, and governance as first-
+class concerns, treating storage not as a passive repository but as a
+semantic anchor for execution, measurement, and sealing. Within the
+QVM stack, sharded storage forms the foundation that allows large-scale,
+governed computation to scale horizontally without loss of meaning,
+accountability, or trust.
+
+1 Introduction
+The Quantum Virtual Machine is designed to operate as a large-scale, distributed computational
+system with strong guarantees of determinism, auditability, and governance. These guarantees
+depend critically on how state is represented, partitioned, and maintained across infrastructure.
+As QVM deployments grow, centralized state storage becomes both a technical and governance
+bottleneck. Scalability therefore requires sharding. However, naïve sharding strategies undermine
+global consistency, obscure causality, and weaken accountability.
+
+239
+
+
+
+This paper presents a sharded state storage architecture designed explicitly for the requirements
+of the QVM.
+
+1.1 State as a First-Class Concern
+
+In QVM, state is not merely an implementation detail.
+State:
+
+• encodes the evolution of operator dynamics,
+• carries audit and provenance information,
+• underpins reproducibility and verification.
+
+Any storage architecture must therefore preserve semantic meaning, not just data availability.
+
+1.2 Why Conventional Sharding Is Insufficient
+
+Conventional distributed systems often shard state for throughput and availability.
+Such systems typically accept:
+
+• eventual consistency,
+• non-deterministic conflict resolution,
+• opaque internal reordering.
+
+These trade-offs are incompatible with the QVM’s requirements for deterministic replay, gover-
+nance enforcement, and auditable execution.
+
+1.3 Design Goals
+
+The sharded storage architecture for QVM is guided by the following goals:
+
+• Determinism: identical inputs yield identical state evolution.
+• Global Consistency: sharding must not fragment meaning.
+• Auditability: all state transitions are traceable.
+• Scalability: horizontal growth without central bottlenecks.
+• Governability: storage behavior aligns with policy and mandate.
+
+These goals constrain design choices throughout this paper.
+
+1.4 Logical Versus Physical Partitioning
+
+A key distinction in this work is between logical and physical sharding.
+Logical sharding:
+
+• defines how state is partitioned semantically,
+• preserves deterministic mapping from keys to shards,
+• remains stable across infrastructure changes.
+
+240
+
+
+
+Physical placement may change, but logical partitioning does not.
+
+1.5 Relation to the QVM Stack
+
+Sharded state storage interacts with multiple layers of the QVM:
+
+• QWASM defines how state may be accessed and mutated.
+• The QVM Runtime coordinates execution across shards.
+• The Orchestrator governs when and how state transitions occur.
+
+Storage is therefore an integral part of the execution and governance model.
+
+1.6 Scope and Structure
+
+This paper develops a storage architecture tailored to QVM requirements.
+Subsequent chapters:
+
+• formalize the QVM state model,
+• define deterministic sharding strategies,
+• address cross-shard operations and ordering,
+• introduce versioning and recovery mechanisms,
+• integrate observability and audit,
+• situate storage within the broader QVM infrastructure.
+
+The paper concludes by outlining future directions for scalable and trustworthy QVM deploy-
+ments.
+
+2 State Model and Requirements
+A sharded storage system for the Quantum Virtual Machine must support a precise and well-
+defined state model. This model determines not only how state is stored and accessed, but how
+computation, auditability, and governance are preserved across distributed infrastructure.
+This chapter formalizes the QVM state model and derives the requirements that any compliant
+storage architecture must satisfy.
+
+2.1 Definition of QVM State
+
+The QVM state is the complete description of the system at a given logical time.
+It includes:
+
+• computational state resulting from operator execution,
+• metadata required for audit and governance,
+• versioning and provenance information.
+
+State is treated as immutable once committed.
+
+241
+
+
+
+2.2 Logical State Representation
+
+State is represented logically as a collection of key–value bindings.
+Keys:
+
+• identify semantic entities,
+• are stable across executions,
+• map deterministically to shards.
+
+Values encode structured data rather than raw bytes.
+
+2.3 State as a Time-Indexed Structure
+
+QVM state evolves discretely.
+Each committed state is associated with:
+
+• a logical timestamp,
+• a deterministic execution context,
+• a parent state reference.
+
+This induces a directed acyclic graph of state versions.
+
+2.4 Immutability and Versioning
+
+Once written, state is immutable.
+Updates produce:
+
+• new state versions,
+• explicit references to prior versions,
+• a complete audit trail.
+
+Immutability simplifies reasoning and recovery.
+
+2.5 Deterministic State Transitions
+
+State transitions must be deterministic.
+Given:
+
+• identical initial state,
+• identical operator sequence,
+• identical governance context,
+
+the resulting state must be identical.
+Storage behavior must not introduce nondeterminism.
+
+2.6 Isolation of Execution
+
+During execution, state mutations are isolated.
+
+242
+
+
+
+Isolation ensures:
+• intermediate state is not externally observable,
+• concurrent executions do not interfere,
+• resolution occurs only at commit.
+
+Isolation is a prerequisite for interference and deferred measurement.
+
+2.7 Atomic Commit Semantics
+
+State transitions are committed atomically.
+Atomic commit implies:
+
+• either all changes become visible, or none do,
+• partial updates are prohibited,
+• failure leaves the prior state intact.
+
+This property extends across shards.
+
+2.8 Consistency Requirements
+
+The storage system must preserve global consistency.
+Consistency includes:
+
+• referential integrity across shards,
+• consistent ordering of commits,
+• absence of conflicting versions.
+
+Consistency is defined logically, not physically.
+
+2.9 Ordering and Causality
+
+State versions respect causal ordering.
+A version may depend only on:
+
+• explicitly referenced prior versions,
+• causally preceding commits.
+
+The storage layer must not reorder causally related updates.
+
+2.10 Audit and Provenance
+
+Every state transition is auditable.
+Audit records include:
+
+• operator identifiers,
+• execution context,
+• governance authorization.
+
+243
+
+
+
+Audit data is inseparable from state.
+
+2.11 Observability Constraints
+
+Not all state is observable.
+Observability may be restricted by:
+
+• execution phase,
+• governance policy,
+• security classification.
+
+Storage must enforce observability constraints.
+
+2.12 Failure Transparency
+
+Failures must be transparent.
+In case of failure:
+
+• partial state must not leak,
+• failure must be recorded,
+• recovery must be deterministic.
+
+Silent corruption is unacceptable.
+
+2.13 Scalability Requirements
+
+The state model must support horizontal scaling.
+This requires:
+
+• partitionable state representation,
+• bounded cross-shard coordination,
+• locality-preserving access patterns.
+
+Scalability must not compromise invariants.
+
+2.14 Security and Integrity
+
+State integrity must be protected.
+This includes:
+
+• cryptographic hashing of state versions,
+• tamper-evident storage,
+• controlled access to mutation interfaces.
+
+Integrity guarantees underpin trust.
+
+244
+
+
+
+2.15 Summary
+
+The QVM state model is immutable, deterministic, auditable, and governed.
+These properties impose strict requirements on storage architecture, ruling out many conventional
+sharding approaches while motivating the deterministic sharding strategies developed in the next
+chapter.
+
+3 Deterministic Sharding
+
+Deterministic sharding is the foundation of scalable state storage in the Quantum Virtual Machine.
+Unlike conventional sharding approaches that prioritize load balancing or availability, QVM
+sharding is driven by the requirements of determinism, auditability, and semantic coherence.
+This chapter defines deterministic sharding and explains how it preserves global meaning while
+enabling horizontal scalability.
+
+3.1 Why Determinism Matters
+
+Determinism in sharding ensures that the placement of state is predictable and reproducible.
+Given:
+
+• a state key,
+
+• a shard configuration,
+
+• a sharding function,
+the resulting shard assignment must be identical across executions and deployments.
+Non-deterministic placement breaks reproducibility and audit.
+
+3.2 Logical Shards Versus Physical Nodes
+
+QVM distinguishes between logical shards and physical storage nodes.
+Logical shards:
+
+• are defined by the state model,
+
+• remain stable over time,
+
+• carry semantic meaning.
+Physical nodes:
+
+• host one or more logical shards,
+
+• may be added or removed,
+
+• do not affect logical partitioning.
+This separation decouples scalability from semantics.
+
+245
+
+
+
+3.3 Shard Assignment Function
+
+Each state key k is mapped to a logical shard by a deterministic function:
+
+shard(k) = f(k),
+
+where f is:
+• pure (no side effects),
+• stable across time,
+• independent of runtime state.
+
+Typical implementations use cryptographic hashing or structured key partitioning.
+
+3.4 Structured Versus Hash-Based Sharding
+
+Two broad classes of sharding functions are supported.
+Hash-based sharding:
+
+• distributes keys uniformly,
+• minimizes hotspots,
+• sacrifices semantic locality.
+
+Structured sharding:
+• partitions by key structure or domain,
+• preserves semantic grouping,
+• may require explicit balancing.
+
+QVM may combine both approaches.
+
+3.5 Shard Count and Stability
+
+The number of logical shards is fixed over a governance-defined epoch.
+Fixing shard count:
+
+• stabilizes key-to-shard mapping,
+• simplifies audit and replay,
+• prevents implicit state migration.
+
+Resharding requires explicit governance authorization.
+
+3.6 Avoiding Implicit Rebalancing
+
+Automatic rebalancing is prohibited.
+Implicit rebalancing:
+
+• changes shard assignments,
+• invalidates audit trails,
+
+246
+
+
+
+• introduces hidden nondeterminism.
+All shard changes must be explicit and recorded.
+
+3.7 Shard Locality and Access Patterns
+
+Deterministic sharding enables predictable access patterns.
+Benefits include:
+
+• cache locality,
+• reduced cross-shard communication,
+• bounded execution costs.
+
+Operator design can exploit shard locality.
+
+3.8 Cross-Shard Awareness
+
+Operators may reference state across shards.
+The sharding model:
+
+• makes shard boundaries explicit,
+• exposes cross-shard dependencies,
+• enables controlled coordination.
+
+Cross-shard operations are addressed in the next chapter.
+
+3.9 Shard Identity and Addressing
+
+Each logical shard has a stable identity.
+Shard identity:
+
+• is independent of physical location,
+• is used in audit records,
+• persists across redeployments.
+
+Addressing uses logical identifiers, not network endpoints.
+
+3.10 Shard Membership and Configuration
+
+Shard configuration is part of the system state.
+Configuration includes:
+
+• shard identifiers,
+• sharding function specification,
+• governance epoch.
+
+Configuration changes are versioned and auditable.
+
+247
+
+
+
+3.11 Failure Containment
+
+Deterministic sharding aids failure containment.
+Failures:
+
+• affect known subsets of state,
+• do not propagate unpredictably,
+• are isolated by shard boundaries.
+
+This improves resilience and diagnosability.
+
+3.12 Relation to QVM Execution
+
+QVM execution semantics are shard-aware.
+Execution:
+
+• resolves shard placement deterministically,
+• routes operator actions accordingly,
+• aggregates results under governance.
+
+Storage and execution are co-designed.
+
+3.13 Summary
+
+Deterministic sharding provides a stable, predictable, and auditable foundation for distributed
+state storage in the QVM.
+By separating logical partitioning from physical deployment and prohibiting implicit rebalancing,
+the QVM preserves global meaning while enabling scalable infrastructure.
+The next chapter addresses how operations spanning multiple shards are coordinated safely and
+deterministically.
+
+4 Cross-Shard Operations
+While deterministic sharding enables scalable state partitioning, meaningful computation in
+the QVM frequently requires operations that span multiple logical shards. Naïve cross-shard
+coordination introduces nondeterminism, deadlocks, and opaque failure modes.
+This chapter defines a deterministic model for cross-shard operations that preserves atomic-
+ity, auditability, and global consistency without relying on traditional distributed transaction
+protocols.
+
+4.1 Nature of Cross-Shard Dependencies
+
+Cross-shard operations arise when:
+• an operator references keys mapped to different shards,
+• state transitions involve globally coupled constraints,
+• measurement or sealing aggregates distributed results.
+
+248
+
+
+
+Such dependencies are explicit and statically identifiable.
+
+4.2 Declarative Operation Planning
+
+All cross-shard operations are planned declaratively.
+Before execution:
+
+• involved shards are enumerated,
+• read and write sets are declared,
+• execution order is fixed.
+
+Dynamic discovery of shard participation is prohibited.
+
+4.3 Single Logical Transaction Model
+
+Cross-shard operations are treated as a single logical transaction.
+This transaction:
+
+• spans multiple shards,
+• has a unique deterministic identifier,
+• produces a single committed state version.
+
+There is no notion of partial commit.
+
+4.4 Deterministic Ordering of Shards
+
+Shards participating in an operation are ordered deterministically.
+Ordering may be defined by:
+
+• shard identifiers,
+• key ordering,
+• governance-defined rules.
+
+This ordering is used consistently across execution and replay.
+
+4.5 Lock-Free Coordination
+
+The QVM avoids runtime locking across shards.
+Instead:
+
+• isolation is achieved via versioned snapshots,
+• conflicts are detected deterministically,
+• resolution occurs before commit.
+
+This eliminates deadlocks and timing-dependent behavior.
+
+249
+
+
+
+4.6 Two-Phase Execution Without Two-Phase Commit
+
+Cross-shard operations proceed in two conceptual phases.
+Phase 1: Preparation
+
+• each shard evaluates the operation against its local snapshot,
+• provisional effects are computed,
+• validation results are recorded.
+
+Phase 2: Commit
+• all shards commit simultaneously,
+• the new state version is sealed,
+• audit records are finalized.
+
+Unlike 2PC, this process is deterministic and non-blocking.
+
+4.7 Conflict Detection and Resolution
+
+Conflicts are detected deterministically.
+Conflicts include:
+
+• incompatible writes,
+• violated invariants,
+• governance constraints.
+
+Resolution strategies are predefined and auditable; ad hoc resolution is not allowed.
+
+4.8 Atomic Visibility
+
+Cross-shard commits are atomically visible.
+This ensures:
+
+• no shard observes partial state,
+• readers see either the old or new global state,
+• consistency is preserved.
+
+Atomic visibility is a logical guarantee.
+
+4.9 Failure Handling
+
+Failures during cross-shard operations are handled deterministically.
+If any shard fails:
+
+• the entire operation aborts,
+• no state changes are committed,
+• failure is recorded in audit logs.
+
+250
+
+
+
+There is no partial recovery state.
+
+4.10 Retry Semantics
+
+Retries are explicit and controlled.
+A retry:
+
+• reuses the same operation identifier,
+• executes against a new snapshot,
+• produces a distinct state version.
+
+Implicit retries are prohibited.
+
+4.11 Cross-Shard Read Optimization
+
+Read-only cross-shard operations may be optimized.
+Optimizations include:
+
+• snapshot reuse,
+• parallel shard evaluation,
+• deterministic aggregation.
+
+Optimizations must not affect semantics.
+
+4.12 Measurement and Sealing Across Shards
+
+Measurement events may span shards.
+In such cases:
+
+• projection rules are applied globally,
+• sealing binds all shard contributions,
+• the outcome is indivisible.
+
+Measurement is treated as a special cross-shard operation.
+
+4.13 Relation to Orchestration
+
+The Orchestrator governs cross-shard execution.
+It:
+
+• authorizes cross-shard operations,
+• enforces ordering and constraints,
+• may suspend or cancel operations.
+
+No cross-shard execution occurs without orchestration.
+
+251
+
+
+
+4.14 Summary
+
+Cross-shard operations in the QVM are deterministic, declarative, and atomic.
+By avoiding dynamic coordination, implicit locking, and nondeterministic commit protocols,
+the QVM preserves global consistency and auditability while supporting scalable distributed
+execution.
+The next chapter addresses consistency models and ordering guarantees across sharded state.
+
+5 Consistency and Ordering
+Consistency and ordering are foundational to the correctness of sharded state storage in the
+Quantum Virtual Machine. Unlike conventional distributed systems that often trade consistency
+for availability or performance, the QVM prioritizes semantic correctness, determinism, and
+auditability.
+This chapter defines the consistency model of the QVM and explains how ordering and causality
+are preserved across shards.
+
+5.1 Consistency as a Logical Property
+
+In the QVM, consistency is defined logically rather than physically.
+A system state is consistent if:
+
+• all invariants defined by the state model hold,
+• all committed transitions are causally valid,
+• no observable contradictions exist.
+
+Physical replication delays do not affect logical consistency.
+
+5.2 Global Consistency Guarantee
+
+The QVM guarantees global consistency at commit boundaries.
+Specifically:
+
+• all shards observe the same committed global state version,
+• partial or divergent views are prohibited,
+• readers see a coherent snapshot.
+
+Consistency is enforced at the level of logical time.
+
+5.3 Logical Time and State Versions
+
+State evolution is indexed by logical time.
+Each committed state version is assigned:
+
+• a monotonically increasing version identifier,
+• explicit references to parent versions,
+• a deterministic execution context.
+
+252
+
+
+
+Logical time is independent of wall-clock time.
+
+5.4 Causal Ordering
+
+Causal ordering ensures that effects follow causes.
+If a state transition B depends on A, then:
+
+A ≺ B
+
+must hold in the version graph.
+The storage layer must not reorder causally related transitions.
+
+5.5 Version Graph Structure
+
+State versions form a directed acyclic graph.
+Edges represent:
+
+• explicit dependency,
+• derived execution,
+• governance-authorized transition.
+
+Cycles are prohibited by construction.
+
+5.6 Total Ordering of Commits
+
+Although versions form a graph, commits are totally ordered.
+A total order:
+
+• simplifies reasoning and replay,
+• enables linear audit logs,
+• avoids ambiguity in conflict resolution.
+
+Total ordering is derived deterministically.
+
+5.7 Deterministic Commit Sequencing
+
+Commit order is determined by:
+• operation identifiers,
+• shard ordering,
+• governance-defined rules.
+
+Execution timing does not affect commit order.
+
+5.8 Snapshot Isolation
+
+Executions operate on immutable snapshots.
+Snapshot isolation ensures:
+
+253
+
+
+
+• reads observe a consistent state,
+• concurrent executions do not interfere,
+• intermediate effects remain invisible.
+
+Snapshots are defined by logical state versions.
+
+5.9 Visibility Rules
+
+Visibility of state changes follows strict rules.
+A committed change becomes visible:
+
+• atomically across all shards,
+• only after successful commit,
+• to all authorized observers.
+
+There is no partial visibility.
+
+5.10 Consistency Under Failure
+
+Consistency is preserved under failure.
+If failures occur:
+
+• incomplete transitions are discarded,
+• the prior committed state remains authoritative,
+• recovery resumes from a known version.
+
+Failures do not introduce divergence.
+
+5.11 Consistency Versus Availability
+
+The QVM explicitly prioritizes consistency over availability.
+In cases of uncertainty:
+
+• execution is delayed or refused,
+• consistency is preserved,
+• availability is sacrificed if necessary.
+
+This choice aligns with audit and governance requirements.
+
+5.12 Ordering Across Shards
+
+Ordering across shards is enforced logically.
+Shards:
+
+• participate in globally ordered commits,
+• apply transitions in the same logical order,
+• do not observe inconsistent histories.
+
+254
+
+
+
+Physical application order may differ.
+
+5.13 Relation to Interference and Measurement
+
+Consistency and ordering support quantum-like effects.
+By enforcing:
+
+• deferred resolution,
+• snapshot isolation,
+• atomic commit,
+
+the storage layer preserves interference until measurement.
+
+5.14 Comparison to Conventional Models
+
+Unlike eventual consistency models:
+• the QVM prohibits divergent replicas,
+• conflicts are resolved deterministically,
+• history is linear and auditable.
+
+This positions QVM closer to formal systems than to best-effort databases.
+
+5.15 Summary
+
+The QVM storage architecture enforces a strong, deterministic consistency and ordering model.
+By grounding consistency in logical time and state versioning rather than physical synchronization,
+the QVM achieves global coherence, reproducibility, and auditability across sharded infrastructure.
+The next chapter introduces versioning and multi-version concurrency control as mechanisms
+that enable these guarantees at scale.
+
+6 MVCC and Versioning
+
+Multi-Version Concurrency Control (MVCC) is the primary mechanism by which the QVM
+enables concurrent execution, snapshot isolation, and deterministic commit semantics across
+sharded state storage.
+This chapter specifies how MVCC and explicit versioning are adapted to meet the requirements
+of determinism, auditability, and governance in the QVM.
+
+6.1 Rationale for MVCC
+
+Traditional locking-based concurrency control introduces nondeterminism, contention, and com-
+plex failure modes.
+MVCC avoids these issues by:
+
+• separating reads from writes,
+• allowing concurrent execution on immutable snapshots,
+
+255
+
+
+
+• deferring conflict resolution to commit time.
+These properties align naturally with QVM execution semantics.
+
+6.2 Versioned State Representation
+
+Each logical state is represented as a sequence of versions.
+A version includes:
+
+• a unique version identifier,
+• a reference to a parent version,
+• a set of immutable key–value bindings,
+• associated audit metadata.
+
+Versions are append-only and never overwritten.
+
+6.3 Snapshots as Read Views
+
+Executions operate on snapshots.
+A snapshot:
+
+• corresponds to a specific committed version,
+• provides a consistent read view across shards,
+• remains immutable for the duration of execution.
+
+Snapshot selection is deterministic and governed.
+
+6.4 Write Sets and Deferred Mutation
+
+During execution, writes are accumulated in a private write set.
+The write set:
+
+• records intended mutations,
+• is invisible to other executions,
+• is validated before commit.
+
+No in-place mutation of committed state occurs.
+
+6.5 Commit-Time Validation
+
+At commit time, the write set is validated.
+Validation checks:
+
+• absence of conflicting writes,
+• preservation of invariants,
+• compliance with governance rules.
+
+Validation is deterministic and auditable.
+
+256
+
+
+
+6.6 Deterministic Conflict Detection
+
+Conflicts are detected using version identifiers.
+A conflict occurs if:
+
+• a key written by the execution has changed since snapshot selection,
+• invariants are violated by concurrent commits.
+
+Conflict detection does not depend on execution timing.
+
+6.7 Commit or Abort Semantics
+
+After validation, execution proceeds deterministically.
+Either:
+
+• the write set is committed as a new version, or
+• the execution aborts with no state change.
+
+There is no partial commit.
+
+6.8 Cross-Shard MVCC Coordination
+
+For cross-shard executions, MVCC validation spans shards.
+Each shard:
+
+• validates its portion of the write set,
+• reports validation results,
+• participates in global commit or abort.
+
+Commit proceeds only if all shards validate successfully.
+
+6.9 Version Graph and Linearity
+
+Versions form a directed acyclic graph.
+However, commits are linearized into a total order.
+This provides:
+
+• deterministic replay,
+• linear audit logs,
+• unambiguous history.
+
+Branching versions may exist transiently but are resolved at commit.
+
+6.10 Garbage Collection of Versions
+
+Old versions may be garbage-collected.
+Garbage collection:
+
+• respects audit retention requirements,
+
+257
+
+
+
+• preserves referenced versions,
+• is explicitly governed.
+
+No version is removed without authorization.
+
+6.11 Version Metadata and Audit
+
+Each version carries metadata including:
+• operator identifiers,
+• execution context,
+• governance approvals.
+
+Metadata is immutable and inseparable from the version.
+
+6.12 Performance Considerations
+
+MVCC introduces overhead.
+However:
+
+• reads are lock-free,
+• contention is minimized,
+• scalability is improved under concurrency.
+
+Performance trade-offs are explicit and manageable.
+
+6.13 Failure and Recovery
+
+MVCC simplifies recovery.
+After failure:
+
+• uncommitted write sets are discarded,
+• the latest committed version remains authoritative,
+• execution resumes deterministically.
+
+Recovery does not require coordination with in-flight operations.
+
+6.14 Relation to Interference and Measurement
+
+MVCC supports quantum-like effects.
+By:
+
+• isolating executions,
+• deferring commit,
+• enforcing atomic resolution,
+
+MVCC preserves interference until measurement and sealing.
+
+258
+
+
+
+6.15 Summary
+
+MVCC and explicit versioning provide the concurrency foundation for sharded state storage in
+the QVM.
+By combining immutable snapshots, deterministic validation, and atomic commit, the QVM
+achieves scalable concurrency without sacrificing determinism, auditability, or governance.
+The next chapter addresses resilience and recovery in the presence of partial failures and
+infrastructure disruption.
+
+7 Resilience and Recovery
+A sharded state storage system for the Quantum Virtual Machine must tolerate failures without
+compromising determinism, consistency, or auditability. Failure is treated as an expected
+condition rather than an exceptional one.
+This chapter defines the resilience model of the QVM storage layer and specifies deterministic
+recovery procedures that preserve global state integrity.
+
+7.1 Failure Model
+
+The QVM assumes a realistic failure model.
+Failures may include:
+
+• node crashes or restarts,
+• network partitions or message loss,
+• storage unavailability,
+• execution interruption.
+
+By contrast, the QVM does not attempt to tolerate Byzantine behavior within the storage layer
+itself.
+
+7.2 Fail-Closed Principle
+
+The QVM storage system follows a fail-closed principle.
+If uncertainty arises:
+
+• execution is halted,
+• state transitions are aborted,
+• the last committed state remains authoritative.
+
+Progress is sacrificed to preserve correctness.
+
+7.3 Authoritative State
+
+At any point in time, exactly one committed global state version is authoritative.
+Authoritative state:
+
+• is immutable,
+
+259
+
+
+
+• is globally consistent,
+• serves as the recovery anchor.
+
+Uncommitted or provisional state has no authority.
+
+7.4 Crash Recovery
+
+After a node crash or restart:
+• uncommitted write sets are discarded,
+• the latest authoritative version is loaded,
+• execution resumes from a clean snapshot.
+
+Recovery does not require coordination with other nodes.
+
+7.5 Shard-Level Failure Isolation
+
+Failures are isolated by shard boundaries.
+A failure affecting one shard:
+
+• does not corrupt other shards,
+• does not introduce partial commits,
+• is explicitly recorded.
+
+Isolation limits blast radius and simplifies diagnosis.
+
+7.6 Cross-Shard Failure Handling
+
+For cross-shard operations, failure handling is deterministic.
+If any participating shard fails:
+
+• the entire operation aborts,
+• no shard commits state changes,
+• the failure is logged with context.
+
+There is no compensation or partial rollback.
+
+7.7 Network Partitions
+
+Network partitions are treated conservatively.
+During partition:
+
+• cross-shard commits are suspended,
+• only read-only operations may proceed,
+• no state divergence is permitted.
+
+Partition resolution precedes resumption of writes.
+
+260
+
+
+
+7.8 Durability and Persistence
+
+Committed state versions are durably persisted.
+Durability guarantees include:
+
+• write-ahead logging or equivalent mechanisms,
+• cryptographic hashing of versions,
+• redundant storage of authoritative state.
+
+Durability underpins reliable recovery.
+
+7.9 Recovery Determinism
+
+Recovery behavior is deterministic.
+Given:
+
+• the same committed state history,
+• the same governance configuration,
+
+recovery yields identical outcomes.
+Recovery must not depend on timing or operator scheduling.
+
+7.10 Audit of Failures
+
+Failures are auditable events.
+Audit records include:
+
+• failure type and scope,
+• affected shards and operations,
+• recovery actions taken.
+
+Failure without record is treated as a system fault.
+
+7.11 Governance Interaction
+
+The Orchestrator and governance layer may intervene during recovery.
+They may:
+
+• suspend execution,
+• mandate inspection,
+• authorize state restoration.
+
+Automated recovery does not override governance authority.
+
+7.12 Avoiding Silent Corruption
+
+Silent data corruption is the most severe failure mode.
+The QVM mitigates this risk through:
+
+261
+
+
+
+• cryptographic integrity checks,
+• version consistency validation,
+• explicit commit sealing.
+
+Detection is preferred to concealment.
+
+7.13 Testing and Validation
+
+Resilience mechanisms are testable.
+Testing strategies include:
+
+• fault injection,
+• simulated shard failures,
+• replay-based verification.
+
+Resilience is validated continuously.
+
+7.14 Summary
+
+The QVM storage architecture treats failure as a first-class concern.
+By enforcing fail-closed semantics, immutable authoritative state, and deterministic recovery,
+the system preserves correctness and auditability even in the presence of partial infrastructure
+failure.
+The next chapter examines observability and audit mechanisms that make these properties visible
+and verifiable.
+
+8 Observability and Audit
+
+Observability and auditability are essential properties of the QVM storage infrastructure. Because
+state underpins computation, governance, and public trust, the storage layer must make state
+evolution transparent, traceable, and verifiable without compromising determinism or security.
+This chapter defines the observability model of the sharded state storage and specifies how audit
+is integrated as a first-class function.
+
+8.1 Observability Versus Introspection
+
+The QVM distinguishes observability from unrestricted introspection.
+Observability:
+
+• exposes committed state and transitions,
+• provides structured views of system behavior,
+• respects governance and policy constraints.
+
+Introspection that bypasses execution or governance rules is prohibited.
+
+262
+
+
+
+8.2 Audit as a Structural Requirement
+
+Audit is not an external add-on.
+In the QVM:
+
+• audit data is generated with every state transition,
+• audit records are immutable,
+• auditability is enforced by architecture.
+
+A state transition without audit data is invalid.
+
+8.3 Audit Records
+
+Each committed state version produces an audit record.
+Audit records include:
+
+• state version identifier,
+• parent version references,
+• operator identifiers,
+• execution context and parameters,
+• governance authorization references,
+• cryptographic integrity hashes.
+
+Audit records are inseparable from state.
+
+8.4 Cross-Shard Audit Consistency
+
+Audit records spanning shards are globally consistent.
+For cross-shard operations:
+
+• all shard contributions reference the same operation identifier,
+• commit ordering is identical across shards,
+• audit views reconstruct a single global transition.
+
+Shard-local audit without global coherence is insufficient.
+
+8.5 Deterministic Replay
+
+Audit enables deterministic replay.
+Given:
+
+• an initial state version,
+• a sequence of audit records,
+
+the system can reconstruct the exact sequence of state transitions.
+Replay does not depend on timing or physical deployment.
+
+263
+
+
+
+8.6 Observability Interfaces
+
+Observability is provided through explicit interfaces.
+Interfaces may expose:
+
+• state version metadata,
+• audit trails,
+• commit timelines,
+• shard participation summaries.
+
+Interfaces are read-only and governed.
+
+8.7 Governed Visibility
+
+Not all audit information is universally visible.
+Visibility may be restricted by:
+
+• governance mandate,
+• security classification,
+• privacy constraints.
+
+Restriction does not remove accountability; it scopes access.
+
+8.8 Forensic Analysis
+
+The storage architecture supports forensic analysis.
+Forensic capabilities include:
+
+• tracing the origin of a state change,
+• identifying responsible operators,
+• reconstructing failure or anomaly sequences.
+
+Forensics rely on complete and immutable audit data.
+
+8.9 Anomaly Detection
+
+Audit data enables anomaly detection.
+Anomalies may include:
+
+• unexpected state transitions,
+• repeated abort patterns,
+• unusual cross-shard activity.
+
+Detection is analytical, not heuristic.
+
+8.10 Temporal Views and History Queries
+
+Observability supports temporal queries.
+
+264
+
+
+
+Users may query:
+• state at a specific version,
+• evolution over a version range,
+• dependency chains between transitions.
+
+Temporal queries respect snapshot isolation.
+
+8.11 Proof of Integrity
+
+Audit data supports cryptographic proof.
+Proofs may include:
+
+• hash chains over state versions,
+• Merkle roots for shard-local data,
+• signatures of governance authorization.
+
+Proofs allow external verification.
+
+8.12 Non-Repudiation
+
+Once committed, state transitions cannot be repudiated.
+Non-repudiation is ensured by:
+
+• immutable audit records,
+• cryptographic binding to operators,
+• governance-controlled authorization.
+
+This property underpins accountability.
+
+8.13 Operational Monitoring
+
+Operational metrics are separated from audit.
+Metrics may include:
+
+• shard load,
+• execution latency,
+• failure frequency.
+
+Metrics inform operations but do not affect semantics.
+
+8.14 Audit Under Failure
+
+Audit remains reliable under failure.
+In failure scenarios:
+
+• incomplete transitions leave no committed audit record,
+• failure events are logged explicitly,
+
+265
+
+
+
+• recovery actions are auditable.
+Audit continuity is preserved.
+
+8.15 Summary
+
+Observability and audit are structural guarantees of the QVM storage architecture.
+By embedding audit into state transitions and enforcing governed visibility, the QVM ensures
+that distributed, sharded storage remains transparent, verifiable, and accountable at scale.
+The next chapter integrates the storage architecture with the broader QVM stack.
+
+9 Integration with the QVM Stack
+The sharded state storage architecture described in this paper does not exist in isolation. It
+is tightly integrated with the execution, governance, and measurement layers of the Quantum
+Virtual Machine.
+This chapter describes how storage interacts with the QVM stack and how these interactions
+preserve determinism, auditability, and emergent computational properties.
+
+9.1 Storage as a Semantic Layer
+
+In the QVM, storage is not a passive data repository.
+Instead, it:
+
+• enforces execution semantics,
+• preserves global meaning of state,
+• participates in measurement and sealing.
+
+Storage behavior directly affects computational outcomes.
+
+9.2 Integration with QWASM
+
+QWASM defines the execution semantics through which state may be accessed and mutated.
+The storage layer:
+
+• enforces snapshot isolation for QWASM execution,
+• restricts direct state mutation to governed interfaces,
+• ensures deterministic resolution of reads and writes.
+
+QWASM instructions are storage-aware by design.
+
+9.3 Interaction with the QVM Runtime
+
+The QVM Runtime coordinates execution across shards.
+Integration points include:
+
+• snapshot selection for execution contexts,
+
+266
+
+
+
+• routing of operator actions to responsible shards,
+• aggregation of cross-shard results.
+
+Runtime scheduling does not affect storage semantics.
+
+9.4 Role in Measurement and Sealing
+
+Measurement and sealing are storage-mediated operations.
+Specifically:
+
+• measurement projects distributed state into committed versions,
+• sealing binds outcomes to cryptographic state identifiers,
+• irreversible resolution is enforced at the storage layer.
+
+Storage finalizes emergent computation.
+
+9.5 Governance and Orchestrator Integration
+
+The Orchestrator governs storage behavior.
+It:
+
+• authorizes state transitions,
+• controls cross-shard operations,
+• may suspend or invalidate commits.
+
+Storage enforces governance decisions without discretion.
+
+9.6 Policy Enforcement at the Storage Boundary
+
+Certain policies are enforced only at the storage boundary.
+Examples include:
+
+• prohibitions on specific state mutations,
+• mandatory audit generation,
+• enforcement of observability constraints.
+
+This ensures policy compliance regardless of execution logic.
+
+9.7 Support for Emergent Quantum-Like Behavior
+
+The storage architecture preserves quantum-like effects.
+By providing:
+
+• immutable snapshots,
+• deferred commit,
+• atomic cross-shard resolution,
+
+267
+
+
+
+storage allows interference, correlation, and collapse-like behavior to emerge as described in
+WP-07.
+Premature persistence would suppress these effects.
+
+9.8 Integration with QFM Operators
+
+QFM operators act on state fields managed by storage.
+Integration ensures:
+
+• consistent application of operator semantics,
+• preservation of operator-induced structure,
+• auditable mapping from operator action to state transition.
+
+Operator mathematics and storage mechanics are aligned.
+
+9.9 Distributed Deployment Considerations
+
+Physical deployment does not alter logical behavior.
+The storage layer:
+
+• abstracts over node placement,
+• tolerates infrastructure churn,
+• maintains stable shard identities.
+
+Deployment choices affect performance, not semantics.
+
+9.10 Security Boundaries
+
+Storage defines a critical security boundary.
+It:
+
+• validates all mutation requests,
+• rejects unauthorized access,
+• records security-relevant events.
+
+Compromise of execution logic does not imply state compromise.
+
+9.11 Interoperability and External Interfaces
+
+External systems may interact with storage through controlled interfaces.
+Such interfaces:
+
+• expose read-only or limited views,
+• support verification and audit,
+• do not permit direct mutation.
+
+Interoperability does not weaken core guarantees.
+
+268
+
+
+
+9.12 Layered Responsibility Model
+
+Each QVM layer has defined responsibilities:
+
+• QFM defines operator mathematics,
+• QWASM defines execution semantics,
+• Runtime coordinates execution,
+• Storage preserves state and history,
+• Orchestrator governs transitions.
+
+Clear separation prevents ambiguity and hidden coupling.
+
+9.13 End-to-End Determinism
+
+End-to-end determinism emerges from integration.
+Given:
+
+• the same initial state,
+• the same operators,
+• the same governance context,
+
+the integrated QVM stack produces identical outcomes.
+Storage is the anchor of this property.
+
+9.14 Summary
+
+The sharded state storage architecture is a central integrative component of the QVM.
+By mediating execution, governance, measurement, and audit, storage ensures that scalability
+does not come at the cost of determinism, meaning, or accountability.
+The final chapter summarizes the architecture and outlines future directions for QVM infrastruc-
+ture.
+
+10 Conclusion and Outlook
+This whitepaper has presented a sharded state storage and infrastructure architecture designed
+specifically for the requirements of the Quantum Virtual Machine. Unlike conventional distributed
+storage systems, the QVM storage layer prioritizes determinism, auditability, and semantic
+coherence over throughput-oriented trade-offs.
+By doing so, it provides a foundation on which large-scale, governed computation can operate
+without loss of meaning or accountability.
+
+10.1 Summary of the Architecture
+
+The proposed storage architecture is characterized by:
+
+• an immutable, versioned state model,
+
+269
+
+
+
+• deterministic logical sharding,
+• declarative and atomic cross-shard operations,
+• strong consistency and causal ordering,
+• MVCC-based concurrency control,
+• fail-closed resilience and deterministic recovery,
+• integrated observability and audit.
+
+Together, these elements form a coherent and verifiable infrastructure layer.
+
+10.2 Why Conventional Approaches Fall Short
+
+This work has shown why common distributed storage techniques are insufficient for QVM
+requirements.
+In particular, approaches relying on:
+
+• eventual consistency,
+• implicit rebalancing,
+• timing-dependent coordination,
+
+introduce nondeterminism and undermine reproducibility.
+The QVM architecture deliberately rejects these trade-offs.
+
+10.3 Storage as a Governance Anchor
+
+In the QVM, storage is not merely an implementation detail.
+It serves as:
+
+• the authoritative record of computation,
+• the enforcement point for governance and policy,
+• the foundation for public accountability.
+
+By anchoring governance in storage semantics, the QVM ensures that rules are not optional or
+bypassable.
+
+10.4 Scalability Without Semantic Loss
+
+A central result of this paper is that scalability need not imply loss of meaning.
+Through deterministic sharding and controlled coordination:
+
+• state can be partitioned without fragmentation,
+• execution can be parallelized without divergence,
+• infrastructure can evolve without rewriting history.
+
+This enables horizontal growth while preserving global coherence.
+
+270
+
+
+
+10.5 Support for Emergent Computation
+
+The storage architecture actively supports emergent quantum-like behavior.
+By providing:
+
+• immutable snapshots,
+• deferred commit and sealing,
+• atomic global resolution,
+
+the infrastructure preserves interference, correlation, and collapse-like phenomena described in
+WP-07.
+Storage thus participates in computation, rather than constraining it.
+
+10.6 Operational Implications
+
+From an operational perspective, the architecture enables:
+
+• deterministic replay for debugging and verification,
+• forensic audit in the presence of failure,
+• safe recovery without manual intervention,
+• clear separation between performance tuning and correctness.
+
+These properties reduce operational risk at scale.
+
+10.7 Future Infrastructure Directions
+
+Several directions for future work are evident.
+These include:
+
+• optimized shard placement strategies under deterministic constraints,
+• hardware-assisted integrity and sealing mechanisms,
+• integration with zero-knowledge proofs for external verification,
+• formal verification of storage invariants.
+
+Such developments can further strengthen trust and scalability.
+
+10.8 Broader Significance
+
+The ideas presented here extend beyond the QVM.
+They suggest that:
+
+• large-scale computation can remain deterministic and auditable,
+• distributed systems need not sacrifice meaning for availability,
+• infrastructure can embody governance rather than circumvent it.
+
+These principles may inform future system design.
+
+271
+
+
+
+10.9 Closing Remarks
+
+The sharded state storage architecture completes a critical layer of the QVM stack.
+By ensuring that global state remains coherent, verifiable, and governed across distributed
+infrastructure, it enables the QVM to scale responsibly.
+In doing so, it transforms storage from a background concern into a central pillar of trustworthy
+computation.
+
+272
